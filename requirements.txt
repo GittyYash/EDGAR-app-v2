@@ -1,0 +1,7 @@
+beautifulsoup4>=4.12
+lxml>=5.0
+chromadb>=1.0
+sentence-transformers>=3.0
+groq>=1.7
+python-dotenv>=1.0
+tqdm>=4.66

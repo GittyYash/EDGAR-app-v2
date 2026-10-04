@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Secrets
+.env
+
+# Large / generated data (the manifest and evaluation sets stay in git)
+data/raw/*
+!data/raw/.gitkeep
+!data/raw/manifest.jsonl
+data/processed/
+data/index/
+data/colab/
+data/facts/
+data/xbrl/
+results/

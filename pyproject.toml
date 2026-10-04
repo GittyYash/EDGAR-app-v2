@@ -1,0 +1,21 @@
+[project]
+name = "edgar-rag-pipeline-v2"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Yash", email = "gyash8790@gmail.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "dotenv>=0.9.9",
+    "groq>=1.7.0",
+    "sentence-transformers>=6.1.0",
+]
+
+[project.scripts]
+edgar-rag-pipeline-v2 = "edgar_rag_pipeline_v2:main"
+
+[build-system]
+requires = ["uv_build>=0.12.15,<0.13.0"]
+build-backend = "uv_build"
