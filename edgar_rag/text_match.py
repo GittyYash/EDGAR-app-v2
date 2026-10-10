@@ -31,6 +31,8 @@ ABBREVIATIONS = {
     "d&a": "depreciation and amortization", "pp&e": "property plant and equipment",
     "capex": "capital expenditures", "cogs": "cost of goods sold", "opex": "operating expenses",
     "eps": "earnings per share", "ebit": "operating income",
+    # one-word spellings of two-word terms
+    "cashflow": "cash flow", "cashflows": "cash flows",
 }
 ABBREVIATION_RE = re.compile(r"(?<![\w&])(" + "|".join(re.escape(a) for a in ABBREVIATIONS) + r")(?![\w&])",
                              re.IGNORECASE)

@@ -24,6 +24,9 @@ for explanations, text answers, judging and optional LLM-written SQL.
 
 - **Current version:** v2 — "XBRL structured retrieval". Developed on branch `xbrl-structured-retrieval` and merged into
   `main` on 2026-10-04; that was the repo's first commit. v1 (basic vector RAG) remains as `--mode vector`.
+  On 2026-10-10 company detection and a web app were added, and **v2 was wrapped up**. The next version (v3, an agent
+  harness) is a **separate project** that reuses this project's `data/` in place. Don't start v3 work in this repo.
+- **Remote:** private GitHub repo `GittyYash/EDGAR-app-v2` (created 2026-10-10).
 - **Objective:** accurate fact extraction and basic inference (simple calculations), with high retrieval and answer
   evaluation scores. **The user wants deterministic retrieval wherever possible:** numbers come from validated XBRL facts
   and a template renders them; the LLM never writes the answer's number.
@@ -57,6 +60,8 @@ for explanations, text answers, judging and optional LLM-written SQL.
   - rounded golds replaced by exact figures
   Per-record evidence is in `verification`; reasons are in `change_v1_1`. `build_v1_1.py` was a scratch script and is not in the repo.
 - INTC net loss gold is negative (−19.233); filings print losses in parentheses. Metrics compare magnitudes.
+- Not in the data (common in user questions): GM, Ford (F), BAC, NKE. XOM has only 1 filing.
+- Generated data is ~21.5 GB and gitignored (raw 7.7, facts 5.2, index 8.8, processed 0.7, colab 1.2).
 - `data/facts/facts.sqlite`: 2,719 filings, 4,535,784 facts, 228 unresolved (APH/CB "nil" words, WFC FY2025 10-K
   without `ix:header`). `taxonomy_loaded = 0` everywhere, because `download_xbrl.py` has never been run.
   `section` is NULL for some filings' facts (e.g. INTC).
@@ -72,8 +77,10 @@ python parse_filings.py            # Step 1 (text + fact markers)
 python extract_facts.py            # Step 1b (XBRL -> data/facts/facts.sqlite)
 python build_index.py --export-chunks   # Step 2 via Colab GPU: export -> colab/embed_chunks.ipynb ->
 python build_index.py --embeddings      #   download data/colab/embeddings.npz -> build index + chunk_facts links
-python query.py "question" --ticker AAPL [--mode hybrid|facts|vector] [--llm-sql always|fallback --show-sql]
-python evaluate_retrieval.py --filter auto          # hybrid, no API key needed
+python query.py "question" [--ticker AAPL] [--mode hybrid|facts|vector] [--llm-sql always|fallback --show-sql]
+start_app.bat                                       # web app: builds the UI if needed, serve.py, opens the browser
+python serve.py [--no-browser] [--reload]           # web app server (http://127.0.0.1:8000)
+python evaluate_retrieval.py --filter auto          # hybrid, no API key needed (--filter detect: company too)
 python evaluate_answers.py --mode facts             # no LLM
 python evaluate_answers.py --limit 10 [--judge] [--llm-sql always]
 ```
@@ -81,6 +88,38 @@ python evaluate_answers.py --limit 10 [--judge] [--llm-sql always]
 ## Session history
 
 Newest first.
+
+### 2026-10-10 — Company detection, web app, v2 wrap-up
+- **Company detection:** the user asked whether the LLM could remove the need for `--ticker`. Built
+  `question_filters.detect_ticker`: rules (ticker in caps, name, aliases), with an LLM fallback whose reply must be a known
+  ticker. `--ticker` is now optional; `--filter detect` was added to both evals.
+  - The user's run: `--filter detect` = `--filter auto` on all 90 questions (evidence Hit@1 0.967), company detected 1.0.
+- **Web app** (the user's mockup, refocused on provenance; the user confirmed the features and the stack):
+  - FastAPI `edgar_rag/api.py` with streamed answers, `chat.py` and React/Vite/Tailwind in `frontend/`.
+  - Features: answer card, sources panel, filing viewer with the fact highlighted, trend chart, filings tab, LLM-SQL panel.
+  - Follow-ups are rewritten into standalone questions.
+  - **The user's "25k context" = per chat session in the app**, compacted deterministically to digests.
+  - `start_app.bat` gives a double-click launch, and `serve.py` opens the browser.
+  - Groq key: entered in the browser, kept in `sessionStorage`, sent per request; the app never reads `.env`.
+  - Checked by Claude with a stubbed LLM in the browser pane. **Not checked:** the real Groq path in the app.
+  - The in-app browser pane blocks iframes (`ERR_BLOCKED_BY_CLIENT`), so the filing viewer was checked by opening the
+    document URL directly.
+- **The user's test questions exposed the pipeline's limits** (now in METHODOLOGY §11 and the README):
+  - one company per question;
+  - GM and Ford aren't in the data, so the Tesla/GM/Ford question answered for Tesla only;
+  - unreported breakdowns (EV, ads) can match company totals;
+  - chatty wording lowers the match score;
+  - "cashflow" as one word wasn't recognised (fixed).
+- **Design decision:** the user wants the app to work like a general LLM with better fact awareness and fewer tokens.
+  Agreed direction: an **agent harness with the RAG pipeline as tools**, built as a **new v3 project** (new repo, same
+  data in place). Claude wrote a v3 starter prompt for the user (kept outside this repo).
+- **Wrap-up:**
+  - pinned `requirements.txt`;
+  - `*.sqbpro` ignored;
+  - docs updated;
+  - committed and pushed to the new private repo `GittyYash/EDGAR-app-v2` (`gh` isn't installed; the user created the repo
+    on github.com).
+  - The user's scratch files (`test.py`, `test2.py`, `test.ipynb`, `src/`, `pyproject.toml`, `uv.lock`) were left as they are.
 
 ### 2026-10-04 — LLM-written SQL for fact retrieval; docs pass; first commit + merge to main
 - **The user asked for query enhancement:** the LLM writes SQL over the SQLite fact store, using the XBRL rules and schema.

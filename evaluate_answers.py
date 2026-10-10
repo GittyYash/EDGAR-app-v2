@@ -30,12 +30,14 @@ Usage:
     python evaluate_answers.py --judge                  # also grade with the LLM judge
     python evaluate_answers.py --filter ticker_year     # filter by ticker + form + fiscal year
     python evaluate_answers.py --filter auto            # vector: form/year detected from the question
+    python evaluate_answers.py --filter detect          # company too detected from the question (rules)
     python evaluate_answers.py --top-k 5                # chunks sent to the LLM (default from config)
     python evaluate_answers.py --ids ANS_001 ANS_091    # only these question ids
     python evaluate_answers.py --dataset path/to/file.json
 
 In hybrid / facts mode, 'ticker' and 'auto' both pass only the ticker and let the pipeline read the
-form, year or date from the question. Results are saved to results/answers_<timestamp>.json.
+form, year or date from the question. 'detect' passes the company found by question_filters.detect_ticker
+(rules only, no LLM call) and reports company_detected. Results are saved to results/answers_<timestamp>.json.
 """
 
 import argparse
@@ -78,7 +80,8 @@ def main():
     if args.ids:
         records = [r for r in records if r["id"] in args.ids]
     records = records[: args.limit]
-    conn = fact_store.connect() if args.mode != "vector" else None
+    conn = fact_store.connect() if args.mode != "vector" or args.filter == "detect" else None
+    companies = fact_store.companies(conn) if args.filter == "detect" else None
     collection = None
     if args.mode != "facts":
         from edgar_rag.vector_store import get_collection
@@ -95,9 +98,9 @@ def main():
         if not available(record):
             skipped.append(record["id"])
             continue
-        filters = search_filters(record, args.filter)
-        if args.mode != "vector" and args.filter == "auto":
-            filters = {"ticker": record["ticker"]}
+        filters = search_filters(record, args.filter, companies)
+        if args.mode != "vector" and args.filter in ("auto", "detect"):
+            filters = {"ticker": filters["ticker"]}
         try:
             result = answer(record["question"], filters.get("ticker"), filters.get("form"), filters.get("fiscal_year"),
                             args.top_k, args.mode, use_llm=not args.no_llm, llm_planner=args.llm_planner,
@@ -121,6 +124,8 @@ def main():
             "answer_source": result["answer_source"],
             "unsupported_numbers": result["unsupported_numbers"],
         }
+        if args.filter == "detect":
+            row.update(detected_ticker=filters.get("ticker"), ticker_correct=filters.get("ticker") == record["ticker"])
         if evidence is not None:
             value = evidence["final_value"][0] if evidence["final_value"] else None
             row.update(fact_status=evidence["status"],
@@ -146,6 +151,7 @@ def main():
                "judge_accuracy": rate(group, "judge_correct"),
                "evidence_in_context": rate(group, "evidence_in_context"),
                "fact_accuracy": rate(group, "fact_correct"),
+               "company_detected": rate(group, "ticker_correct"),
                "template_answers": round(sum(str(r["answer_source"]).startswith("template") for r in group)
                                          / len(group), 3),
                "sql_calls": sum(len({e["attempt"] for e in r.get("sql", [])}) for r in group),

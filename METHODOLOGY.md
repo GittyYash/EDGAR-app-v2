@@ -5,7 +5,7 @@
 > For setup and usage see [README.md](README.md); for project context see [CLAUDE.md](CLAUDE.md).
 
 **Current version:** v2 — XBRL structured retrieval (developed on branch `xbrl-structured-retrieval`, merged into `main`
-on 2026-10-04). v1 (basic RAG retrieval) is kept as `--mode vector`.
+on 2026-10-04), plus company detection and a web app (2026-10-10). v1 (basic RAG retrieval) is kept as `--mode vector`.
 
 ---
 
@@ -33,12 +33,14 @@ question ──query.py──> plan (rules) ──> filing + period (rules) ─�
 | Chunk | `edgar_rag/chunking.py` (called by `build_index.py`) | chunks with context header; `chunk_facts` links |
 | Embed | `edgar_rag/embeddings.py` (`numpy_bert.py` fallback) | 384-dim normalized vectors |
 | Store | `edgar_rag/vector_store.py` | persistent Chroma collection `edgar_filings` |
+| Detect company, form, year | `edgar_rag/question_filters.py` (§14) | ticker (or candidates), form, fiscal year |
 | Plan | `edgar_rag/planner.py`, `question_filters.py` | fact / calculation / narrative, period, operands |
 | Find facts | `edgar_rag/fact_retrieval.py` (rules), `sql_retrieval.py` (LLM-written SQL) | candidate facts |
 | Validate, calculate | `edgar_rag/validation.py`, `calculations.py` | validated facts, derived values |
 | Retrieve chunks | `edgar_rag/pipeline.py`, `retrieval.py` | fact-linked chunks + vector hits |
 | Generate | `edgar_rag/pipeline.py`, `generation.py` | template `Final answer:` + LLM explanation |
 | Evaluate | `evaluate_retrieval.py`, `evaluate_answers.py`, `fact_coverage.py`, `validate_facts.py`, `metrics.py` | `results/*.json` |
+| Web app | `serve.py`, `edgar_rag/api.py`, `chat.py`, `frontend/` (§15) | chat UI with sources, filing viewer, trends |
 
 All tunable values live in `edgar_rag/config.py`.
 
@@ -224,7 +226,7 @@ after the chunks linked to the retrieved facts (§12.6).
 ### 9.1 Benchmark
 
 Two files are provided by the project owner in `data/evaluation/` (v1.0, `*_verified.json`). Since
-2026-09-30 the evals default to **v1.1** (`*_v1_1.json`): the same questions with every gold re-verified (§14).
+2026-09-30 the evals default to **v1.1** (`*_v1_1.json`): the same questions with every gold re-verified (§16, 2026-09-30).
 
 | File | Records | Question types |
 |---|---|---|
@@ -256,6 +258,11 @@ Two files are provided by the project owner in `data/evaluation/` (v1.0, `*_veri
 | `none` | whole index | hardest; tests pure semantic retrieval |
 | `ticker` *(default)* | the question's company | realistic: user picks the company (`query.py --ticker`) |
 | `ticker_year` | company + form + fiscal year | upper bound: user also picks the year |
+| `auto` | company + form/year detected from the question | user picks only the company (`query.py --ticker`) |
+| `detect` | company, form and year all detected from the question (rules only, §14) | user picks nothing (`query.py` with no filters); adds `company detected` |
+
+In hybrid / facts mode, `ticker`, `auto` and `detect` pass only the company; the pipeline reads the form, year or date
+from the question itself.
 
 ### 9.3 Retrieval metrics (`evaluate_retrieval.py`)
 
@@ -335,14 +342,27 @@ Results (settings, summary, per-question rows) are saved to `results/<retrieval|
 | LLM SQL: calls / timeout / rows / hints per role | 3 / 5 s / 50 / 12 | `config.SQL_MAX_ATTEMPTS`, `SQL_TIMEOUT_SECONDS`, `SQL_MAX_ROWS`, `SQL_HINTS_PER_ROLE` |
 | Fact value vs gold | 0.1% relative; magnitudes | `metrics.fact_matches_gold` |
 | SEC download rate | 5 requests/s | `config.SEC_REQUESTS_PER_SECOND` |
+| Chat session context / never-compacted turns | 25,000 tokens / last 4 turns | `config.CHAT_CONTEXT_MAX_TOKENS`, `CHAT_KEEP_RECENT_TURNS` |
+| History sent with a follow-up rewrite | 2,500 tokens | `config.CHAT_PROMPT_HISTORY_TOKENS` |
+| Token estimate | 4 characters per token | `config.CHARS_PER_TOKEN` |
 
 ---
 
 ## 11. Known limitations
 
-- The company must be given explicitly (`--ticker`). Form and year detection is rule-based: a date is
-  read as its calendar year, which is wrong for dates just after a fiscal year end (e.g. a cover-page share count
-  "on January 28, 2025" belongs to the FY2024 10-K), and 2-digit years (`FY24`) aren't recognised.
+- Company, form and year detection is rule-based (§14). A date is read as its calendar year, which is wrong for dates
+  just after a fiscal year end (e.g. a cover-page share count "on January 28, 2025" belongs to the FY2024 10-K), and
+  2-digit years (`FY24`) aren't recognised.
+- **One company per question.** A question naming two companies in the store stops and asks which one; comparisons
+  are not supported.
+- **Silent narrowing (found in the web app, not fixed).** A question can be answered more narrowly than it was asked,
+  with a "Verified XBRL fact" badge:
+  - companies outside the 138 (e.g. GM, Ford) are not recognised, so "compare Tesla with GM and Ford" answers for Tesla only;
+  - a breakdown that isn't reported ("EV cash flow", "operating cash flow from ads") can match the company-wide total
+    once the other words match well enough.
+- **Conversational wording lowers the match score.** Words such as "can you", "compare", "show me", "trend", "infer"
+  and other companies' names count as question words, so a long chatty question can fall below `FACT_MIN_SCORE`
+  even when the plain question resolves. The benchmark only asks plain questions.
 - Dense retrieval only (no keyword/BM25, no reranker).
 - Very large tables are split across chunks by row. Since 2026-09-26, each part repeats the caption and
   header rows, but a heading longer than 400 characters is cut from the top.
@@ -360,7 +380,8 @@ Results (settings, summary, per-question rows) are saved to `results/<retrieval|
 - **Only reported numbers:** a question whose answer isn't a single tagged fact can't be answered from facts.
   Examples: an untagged total such as MCD franchised margins, or a sum such as CVX "cash, cash equivalents and
   marketable securities". It falls back to chunks (hybrid) or is not resolved (facts).
-- **Fourth quarters** are not derived (10-K year − nine-month 10-Q); the planner says so instead.
+- **Fourth quarters** are not derived by the question pipeline (10-K year − nine-month 10-Q); the planner says so instead.
+  Only the web app's trend chart derives them, and marks them as derived (§15).
 - **Rule planner coverage:** growth %, margins and single facts only; other calculations need new rules or formulas.
 - **LLM-written SQL** has known problems listed in §13.
 
@@ -539,9 +560,110 @@ An LLM that knows XBRL concepts and the store's schema can write a precise query
 
 ---
 
-## 14. Change log
+## 14. Company detection (`question_filters.detect_ticker`)
+
+*Why:* `--ticker` was the last filter a user had to give by hand; the web app has no command line at all.
+
+The candidates are the companies in the fact store (`fact_store.companies`, 138). The rules, in order:
+1. **Ticker in capitals** ("MSFT", "BRK-B"). Tickers that are also words or common abbreviations
+   (`WORD_TICKERS`: "IT", "NOW", "ON", "C", "T", "V", "MA", "MS", ...) are only found by name.
+2. **Company name**, matched as whole words, case-insensitive, with an optional plural/possessive "s"
+   ("Lowe's" → "lowes", "Apple's"):
+   - the store's name without what follows a "/" and without trailing legal suffixes (`LEGAL_SUFFIXES`: inc, corp, co,
+     plc, group, N.V., ...): "COCA COLA CO" → "coca cola";
+   - the same with generic trailing words removed (`GENERIC_NAME_WORDS`: systems, technologies, platforms, ...):
+     "Cisco Systems" → "cisco". "holdings" is not generic, so "Booking Holdings" doesn't become "booking" (which would
+     match "bookings");
+   - `COMPANY_ALIASES` for common names the legal name doesn't give ("Google" → GOOGL, "Disney" → DIS, "J&J" → JNJ).
+3. A match inside a longer match of another company is dropped ("GE" inside "GE Vernova").
+4. One company → that ticker. Two or more → no guess; the candidates are returned (query.py stops with a message,
+   the web app asks "Which company?").
+5. Nothing found and an LLM is allowed → the LLM gets the question and the list "TICKER: name" (about 900 tokens) and
+   must reply with one ticker or NONE. The **whole reply** must be a known ticker, so a ticker can't be picked out of a
+   sentence ("I think IT is none" would otherwise read as Gartner).
+
+`query.py` uses it when `--ticker` is missing (the LLM fallback is off in facts mode unless `--llm-sql` / `--llm-planner`
+is on; `--no-detect` turns detection off). The evaluations' `--filter detect` uses the rules only.
+
+**Measured:** on the 110 unique benchmark questions the rules find the gold company for all 102 whose company is in the
+store; the 8 others (BAC, NKE) correctly find none. `evaluate_retrieval.py --filter detect` (v1.1, hybrid) is identical
+to `--filter auto` question by question (change log 2026-10-10).
+
+---
+
+## 15. Web app (`serve.py`, `edgar_rag/api.py`, `edgar_rag/chat.py`, `frontend/`)
+
+*Why:* a chat interface in which every number can be traced to the filing that reports it.
+
+**Answering.** The API runs the same `pipeline.retrieve` + `pipeline.compose_answer` as `query.py` (`answer()` was split
+in two so the verified number can be shown before the LLM explanation arrives). The answer streams as Server-Sent
+Events: `query` (company and how it was found), `need_company`, `evidence` (filing, validated facts with `dims_key`,
+calculation, LLM SQL, passages, the template answer), `answer`, `done`, `error`. If the LLM explanation fails, the
+template answer is still shown.
+
+**Company.** In order: the company the user picked, the rules (§14), the company of the session's last turn, then the
+LLM fallback.
+
+**Follow-ups** (`chat.rewrite_question`). With earlier turns in the session (and an LLM allowed), the LLM rewrites the
+question to stand alone ("what about fiscal 2023?" → "What was Apple's net income in fiscal 2023?"), from the newest
+`CHAT_PROMPT_HISTORY_TOKENS` of the session context. A rewrite is rejected (the original is used) when it is empty, much
+longer than the question, or drops a number the user wrote. The UI shows "Interpreted as".
+
+**Session context limit** (`chat.compact`). A session's context is its turns as text: recent turns in full, older ones as
+one-line digests (`Q3: <question> -> <final answer> [AAPL 10-K FY2024]`). After each turn, if the context is over
+`CHAT_CONTEXT_MAX_TOKENS` (25,000; estimated at 4 characters per token), the oldest full turns (except the last
+`CHAT_KEEP_RECENT_TURNS`) become digests, then the oldest digests are dropped. Compaction is deterministic (no LLM
+summary), so a digest can't change a number. The UI still shows every turn. Only the newest 2,500 tokens go to Groq per
+request, because the free tier allows 8K tokens per minute.
+
+**Filing viewer.** `/api/filings/{accession}/document` serves the filing's HTML from `data/raw` (only paths from the fact
+store, inside `data/raw`) with a script that highlights the fact's inline-XBRL element (`facts.element_id`) and reports
+whether it is visible (facts in `ix:hidden` are not). The page is shown in a sandboxed iframe.
+
+**Trend chart** (`api.trend_points`). One concept (and `dims_key`) at each filing's period end, read per filing through the
+`(accession, concept)` index (about 40 ms for 20 filings; one joined query took 28 s). Annual: 10-K years of 350–380
+days, or year-end balances. Quarterly: three-month 10-Q periods, and **Q4 derived** as the 10-K year minus the
+nine-month 10-Q with the same start date (marked "derived" in the chart).
+
+**Groq API key.** The user types the key into the app; the browser keeps it in `sessionStorage` (that tab only, gone when
+it closes) and sends it with each question in the `X-Groq-Api-Key` header. The server builds the `generate` call with
+that key for the request (`generation.get_client(api_key)`) and never stores or logs it. The web app doesn't read `.env`;
+the command-line scripts still do. Modes that need the LLM stop with a message when no key was sent; facts mode needs none.
+
+**Storage.** Sessions and turns (with the full evidence, for redisplay) are in `data/app/sessions.sqlite`.
+
+---
+
+## 16. Change log
 
 Newest first. Each entry: date, version, what changed, why, effect on evaluation (if measured).
+
+### 2026-10-10 — v2 — Company detection, web app, "cashflow" spelling
+- **Company detection** (§14): `question_filters.detect_ticker`, `fact_store.companies`. `query.py --ticker` is optional;
+  `--no-detect` also turns off company detection. New `--filter detect` in both evaluations, with `company detected` /
+  `company_detected` in the summary. `pipeline.structured_evidence` reports "no company" instead of failing when the
+  ticker is None.
+  - *Why:* the project owner asked whether the LLM could remove the need for `--ticker`. Rules first (deterministic,
+    no tokens), the LLM only as a checked fallback.
+  - **Measured** (the project owner's run, `evaluate_retrieval.py --filter detect`, hybrid, v1.1,
+    `results/retrieval_20261010_210527.json`): evidence Hit@1 **0.967**, facts correct 0.967, company detected **1.0**.
+    Compared row by row with the `auto` run `retrieval_20260930_123332`: no differences. The 3 misses are unchanged
+    (RET_035 and RET_036 PepsiCo, RET_100 McDonald's).
+- **Web app** (§15): `serve.py`, `start_app.bat` (double-click launcher), `edgar_rag/api.py`, `edgar_rag/chat.py`,
+  `frontend/` (React + Vite + Tailwind). `pipeline.answer` split into `retrieve` + `compose_answer` (same results in all
+  modes, checked in-process with a stubbed LLM). `generation.generate` / `get_client` take an optional `api_key`, and
+  `answer_question` an optional `generate_fn`, so the app can use the key the user typed into the browser.
+  New config: `APP_DB_PATH`, `FRONTEND_DIST_DIR`, `CHAT_*`, `CHARS_PER_TOKEN`.
+  - *Why:* the project owner asked for a frontend, with each chat session's context kept under 25k tokens and
+    compacted after that, and a Groq key that lives only in the browser tab.
+  - Checked by Claude in the browser pane with a stubbed LLM and a throwaway sessions database; the real Groq path in
+    the app was not run by Claude.
+- **"cashflow" spelling:** `text_match.ABBREVIATIONS` maps "cashflow(s)" to "cash flow(s)". "operating cashflow" had
+  matched only "operate" (OperatingIncomeLoss, rejected by coverage); it now resolves to
+  `NetCashProvidedByUsedInOperatingActivities`. No benchmark question uses the spelling.
+- **Found and not fixed** (§11): one company per question, silent narrowing (GM/Ford, EV / ads breakdowns), conversational
+  wording. These motivated the next project (an agent harness with this pipeline as a tool), started separately.
+- `requirements.txt` now pins the exact tested versions (chromadb 1.5.9 for the on-disk index).
 
 ### 2026-10-04 — v2 — LLM-written SQL for fact retrieval (`--llm-sql always|fallback`)
 - New `edgar_rag/sql_retrieval.py` (design in §13).

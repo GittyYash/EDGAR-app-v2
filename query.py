@@ -1,6 +1,7 @@
 """Step 3 - Ask a question: plan, retrieve (XBRL facts + chunks), validate and answer.
 
 Usage:
+    python query.py "What was Apple's total net sales in fiscal 2024?"   # company, form, year from the question
     python query.py "What was Apple's total net sales in fiscal 2024?" --ticker AAPL
     python query.py "..." --ticker AAPL --year 2024 --form 10-K   # explicit filing filters
     python query.py "..." --ticker AAPL --mode facts                # deterministic only: no vectors, no LLM
@@ -14,7 +15,7 @@ Usage:
     python query.py "..." --top-k 5                                 # chunks sent to the LLM
     python query.py "..." --show-chunks                             # also print the retrieved chunks
     python query.py "..." --retrieve-only                           # stop after retrieval (no answer LLM call)
-    python query.py "..." --ticker AAPL --mode vector --no-detect   # vector mode: don't guess form/year
+    python query.py "..." --mode vector --no-detect                 # vector mode: don't guess company/form/year
 
 Modes (default hybrid):
   hybrid  numbers come from validated XBRL facts (extract_facts.py) and are rendered by a template; the
@@ -23,6 +24,10 @@ Modes (default hybrid):
   vector  vector search + LLM answer, as in v1
 When --form or --year is not given, it is guessed from the question ("fiscal 2024", "in 2024",
 "second quarter", a date, ...). Options you pass always win.
+When --ticker is not given, the company is found in the question by rules (a ticker in capitals, the
+company's name or a common alias; see question_filters.py). If the rules find none, the LLM picks one
+from the fact store's company list (not in facts mode unless --llm-sql / --llm-planner is on); its
+answer must be one of those tickers. A question naming several companies stops with a message.
 --llm-sql (hybrid / facts): the LLM gets the fact store's schema, the XBRL rules, the resolved period and
 word-matched hints, and writes the SELECT that finds each fact; values still come from the database and are
 validated. 1-3 LLM calls per question. --llm-planner and --llm-sql still run with --retrieve-only.
@@ -34,7 +39,7 @@ import json
 from edgar_rag import fact_store
 from edgar_rag.config import TOP_K
 from edgar_rag.pipeline import LLM_SQL_MODES, MODES, answer, retrieve
-from edgar_rag.question_filters import filters_from_question
+from edgar_rag.question_filters import detect_ticker, filters_from_question
 from edgar_rag.taxonomy import related_concepts
 
 
@@ -88,7 +93,7 @@ def print_sql(log):
 def main():
     parser = argparse.ArgumentParser(description="Ask a question about the indexed EDGAR filings.")
     parser.add_argument("question", help="the question, in quotes")
-    parser.add_argument("--ticker", help="the company, e.g. AAPL (needed for hybrid / facts)")
+    parser.add_argument("--ticker", help="the company, e.g. AAPL (default: detected from the question)")
     parser.add_argument("--form", help="only this form: 10-K or 10-Q")
     parser.add_argument("--year", type=int, help="only this fiscal year, e.g. 2024")
     parser.add_argument("--mode", choices=MODES, default="hybrid", help="retrieval mode (default hybrid)")
@@ -101,27 +106,42 @@ def main():
                         help="find facts with LLM-written SQL: always, or as a fallback when the rules fail")
     parser.add_argument("--show-sql", action="store_true", help="print the LLM-written queries and their problems")
     parser.add_argument("--related", action="store_true", help="show taxonomy relations of the answer's concept")
-    parser.add_argument("--no-detect", action="store_true", help="don't guess --form / --year from the question")
+    parser.add_argument("--no-detect", action="store_true", help="don't guess --ticker / --form / --year from the question")
     args = parser.parse_args()
 
-    if args.mode != "vector" and not args.ticker:
-        parser.error("--ticker is required for --mode hybrid / facts")
     if args.mode == "vector" and (args.llm_sql or args.llm_planner):
         parser.error("--llm-sql / --llm-planner need --mode hybrid or facts")
+    ticker = args.ticker.upper() if args.ticker else None
+    if not ticker and not args.no_detect:
+        # facts mode stays LLM-free unless an --llm-* option already asks for the LLM (as in pipeline.answer).
+        llm_allowed = args.mode != "facts" or args.llm_planner or args.llm_sql
+        generate = None
+        if llm_allowed:
+            from edgar_rag.generation import generate
+        detection = detect_ticker(args.question, fact_store.companies(fact_store.connect()), generate)
+        ticker = detection["ticker"]
+        if ticker:
+            print(f"Company: {ticker} (detected from '{detection['matched']}' by {detection['source']})")
+        elif args.mode != "vector":
+            found = (f"it names several companies ({', '.join(detection['candidates'])})" if detection["candidates"]
+                     else "no company in the fact store was found in it")
+            parser.error(f"--ticker not given and {found}; pass --ticker")
+    if args.mode != "vector" and not ticker:
+        parser.error("--ticker is required for --mode hybrid / facts with --no-detect")
     detected = {} if args.no_detect else filters_from_question(args.question)
     form = args.form or (detected.get("form") if args.mode == "vector" else None)
     year = args.year or (detected.get("fiscal_year") if args.mode == "vector" else None)
-    print(f"Mode: {args.mode}. Filters: ticker={args.ticker or 'any'} form={form or 'auto'} fiscal_year={year or 'auto'}")
+    print(f"Mode: {args.mode}. Filters: ticker={ticker or 'any'} form={form or 'auto'} fiscal_year={year or 'auto'}")
 
     if args.retrieve_only:
         generate = None
         if args.llm_planner or args.llm_sql:
             from edgar_rag.generation import generate
-        result = retrieve(args.question, args.ticker, form, year, args.top_k, args.mode, generate=generate,
+        result = retrieve(args.question, ticker, form, year, args.top_k, args.mode, generate=generate,
                           llm_planner=args.llm_planner, llm_sql=args.llm_sql)
         result.update(answer="", final_answer=None, answer_source="none (retrieve only)", unsupported_numbers=[])
     else:
-        result = answer(args.question, args.ticker, form, year, args.top_k, args.mode,
+        result = answer(args.question, ticker, form, year, args.top_k, args.mode,
                         use_llm=not args.no_llm, llm_planner=args.llm_planner, llm_sql=args.llm_sql)
 
     if result["plan"]:

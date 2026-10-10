@@ -6,6 +6,9 @@ __pycache__/
 # Secrets
 .env
 
+# Local tool files (DB Browser for SQLite project)
+*.sqbpro
+
 # Large / generated data (the manifest and evaluation sets stay in git)
 data/raw/*
 !data/raw/.gitkeep
@@ -15,4 +18,9 @@ data/index/
 data/colab/
 data/facts/
 data/xbrl/
+data/app/
 results/
+
+# Web frontend (npm install / npm run build)
+frontend/node_modules/
+frontend/dist/

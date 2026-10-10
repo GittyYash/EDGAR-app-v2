@@ -179,6 +179,9 @@ def structured_evidence(conn, question, plan, ticker, form, fiscal_year, generat
     """Run the structured side of the plan. Returns an evidence dict (facts, derivation, issues)."""
     evidence = {"filing": None, "facts": [], "derivation": None, "final_value": None, "issues": [],
                 "status": "unresolved", "fact_numbers": [], "sql": []}
+    if not ticker:   # no company given or detected (question_filters.detect_ticker): no filing to look in
+        evidence["issues"].append("no company: pass a ticker")
+        return evidence
     dates = plan["period"]["dates"]
     filing, note = choose_filing(conn, ticker, form, fiscal_year, on_date=dates[0] if dates else None,
                                  fiscal_quarter=plan["period"]["fiscal_quarter"])
@@ -355,15 +358,25 @@ def answer(question, ticker, form=None, fiscal_year=None, k=TOP_K, mode="hybrid"
     'unsupported_numbers'."""
     generate = None
     if mode != "facts" or llm_planner or llm_sql:   # facts mode runs without the groq package or an API key
-        from edgar_rag.generation import answer_question, generate
+        from edgar_rag.generation import generate
 
     retrieval = retrieve(question, ticker, form, fiscal_year, k, mode, conn, collection, generate, llm_planner,
                          llm_sql)
+    return compose_answer(question, retrieval, mode, use_llm)
+
+
+def compose_answer(question, retrieval, mode="hybrid", use_llm=True, generate=None):
+    """The answer step of answer(), split out for callers that show the retrieval first (the web app).
+    generate: the LLM call to use (the web app passes one bound to the user's key); None = the default."""
+    if mode != "facts":   # facts mode runs without the groq package or an API key
+        from edgar_rag import generation
+        generate = generate or generation.generate
+
     evidence, hits = retrieval["evidence"], retrieval["hits"]
     result = dict(retrieval, answer="", final_answer=None, answer_source=None, unsupported_numbers=[])
 
     if mode == "vector":
-        result["answer"] = answer_question(question, hits)
+        result["answer"] = generation.answer_question(question, hits, generate)
         result["answer_source"] = "llm (vector context)"
         return result
 
@@ -397,6 +410,6 @@ def answer(question, ticker, form=None, fiscal_year=None, k=TOP_K, mode="hybrid"
 
     # Narrative or unresolved: the LLM answers from chunks (v1 prompt). use_llm=False only skips the
     # explanation of resolved facts; without a validated fact the chunks are all there is.
-    result["answer"] = answer_question(question, hits)
+    result["answer"] = generation.answer_question(question, hits, generate)
     result["answer_source"] = "llm (chunks)"
     return result

@@ -159,6 +159,11 @@ def save_chunk_links(conn, accession, links):
 
 
 # ---------------------------------------------------------------- reads
+def companies(conn):
+    """(ticker, company name) rows of every company in the store (a renamed company has several rows)."""
+    return [tuple(r) for r in conn.execute("SELECT DISTINCT ticker, company_name FROM filings ORDER BY ticker")]
+
+
 def find_filings(conn, ticker, form=None, fiscal_year=None):
     """Filings of a company, newest period first, optionally narrowed by form and fiscal year focus."""
     sql, params = "SELECT * FROM filings WHERE ticker = ?", [ticker.upper()]

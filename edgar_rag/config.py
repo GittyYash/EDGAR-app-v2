@@ -60,6 +60,18 @@ SQL_TIMEOUT_SECONDS = 5     # a query running longer is aborted (and reported ba
 SQL_MAX_ROWS = 50           # rows read from a query's result
 SQL_HINTS_PER_ROLE = 12     # word-matched concepts listed in the prompt per role (~40 tokens each)
 
+# ---------------------------------------------------------------- web app (serve.py, api.py, chat.py)
+APP_DB_PATH = DATA_DIR / "app" / "sessions.sqlite"          # chat sessions and their turns
+FRONTEND_DIST_DIR = PROJECT_ROOT / "frontend" / "dist"      # built by `npm run build` in frontend/
+# A chat session's context (the history the LLM may see) is kept under this many tokens: beyond it the
+# oldest turns are compacted into one-line digests (question -> final answer), then the oldest digests dropped.
+CHAT_CONTEXT_MAX_TOKENS = 25_000
+CHAT_KEEP_RECENT_TURNS = 4        # the latest turns are never compacted
+# The newest part of that context sent with a follow-up rewrite. Groq's free tier allows 8K tokens/min,
+# so one request can't carry the whole 25K; raise this on a paid tier.
+CHAT_PROMPT_HISTORY_TOKENS = 2_500
+CHARS_PER_TOKEN = 4               # token estimate for English text (no tokenizer for gpt-oss locally)
+
 # ---------------------------------------------------------------- SEC downloads (download_xbrl.py)
 SEC_USER_AGENT_ENV = "SEC_USER_AGENT"   # e.g. "Your Name your.email@example.com" (SEC fair-access rule)
 SEC_REQUESTS_PER_SECOND = 5             # the SEC allows 10; stay well under

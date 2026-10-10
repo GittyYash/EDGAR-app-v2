@@ -10,9 +10,9 @@ import re
 from datetime import datetime
 
 from edgar_rag.config import RESULTS_DIR
-from edgar_rag.question_filters import filters_from_question
+from edgar_rag.question_filters import detect_ticker, filters_from_question
 
-FILTER_MODES = ["none", "ticker", "ticker_year", "auto"]
+FILTER_MODES = ["none", "ticker", "ticker_year", "auto", "detect"]
 
 # Multiply the benchmark's gold_numeric_value by this to get a plain number (dollars, shares, %).
 UNIT_SCALE = {
@@ -43,7 +43,7 @@ def gold_value(record):
     return record["gold_numeric_value"] * UNIT_SCALE[record["gold_unit"]]
 
 
-def search_filters(record, mode):
+def search_filters(record, mode, companies=None):
     """Search filters for a benchmark question, mimicking what a user would pass to query.py.
 
     none        -> search all filings
@@ -51,7 +51,13 @@ def search_filters(record, mode):
     ticker_year -> only the question's company, form and fiscal year ('FY2024' -> 2024)
     auto        -> the question's company, plus the form and year detected from the question text
                    (what query.py does when only --ticker is given)
+    detect      -> company, form and year all detected from the question text (rules only, no LLM;
+                   what query.py does with no filters). companies: fact_store.companies(conn).
+                   The ticker is None when no single company is found.
     """
+    if mode == "detect":
+        return {"ticker": detect_ticker(record["question"], companies)["ticker"],
+                **filters_from_question(record["question"])}
     if mode == "ticker":
         return {"ticker": record["ticker"]}
     if mode == "ticker_year":

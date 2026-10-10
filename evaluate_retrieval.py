@@ -17,12 +17,15 @@ Usage:
     python evaluate_retrieval.py --filter none            # search the whole index (vector mode)
     python evaluate_retrieval.py --filter ticker_year     # filter by ticker + form + fiscal year
     python evaluate_retrieval.py --filter auto            # ticker + form/year detected from the question
+    python evaluate_retrieval.py --filter detect          # company too detected from the question (rules)
     python evaluate_retrieval.py --k 20                   # retrieve more chunks per question
     python evaluate_retrieval.py --limit 10               # first 10 questions only (quick test)
     python evaluate_retrieval.py --dataset path/to/file.json
 
 In hybrid mode, 'ticker' and 'auto' both pass only the ticker and let the pipeline read the form, year
 or date from the question; 'none' is not available (the fact lookup needs a company).
+'detect' passes the company found by question_filters.detect_ticker (rules only, no LLM) and reports
+how often it is the gold company ("company detected").
 Results are saved to results/retrieval_<timestamp>.json.
 """
 
@@ -63,7 +66,8 @@ def main():
 
     records = load_benchmark(args.dataset)[: args.limit]
     collection = get_collection()
-    conn = fact_store.connect() if args.mode == "hybrid" else None
+    conn = fact_store.connect() if args.mode == "hybrid" or args.filter == "detect" else None
+    companies = fact_store.companies(conn) if args.filter == "detect" else None
     ks = [k for k in (1, 3, 5, 10) if k <= args.k]
 
     rows, skipped = [], []
@@ -71,9 +75,9 @@ def main():
         if not is_filing_indexed(collection, record["accession_number"]):
             skipped.append(record["id"])
             continue
-        filters = search_filters(record, args.filter)
-        if args.mode == "hybrid" and args.filter == "auto":
-            filters = {"ticker": record["ticker"]}      # the pipeline detects form / year / date itself
+        filters = search_filters(record, args.filter, companies)
+        if args.mode == "hybrid" and args.filter in ("auto", "detect"):
+            filters = {"ticker": filters["ticker"]}     # the pipeline detects form / year / date itself
         result = retrieve(record["question"], filters.get("ticker"), filters.get("form"), filters.get("fiscal_year"),
                           args.k, args.mode, conn=conn, collection=collection)
         hits = result["hits"]
@@ -88,6 +92,8 @@ def main():
             "retrieved_ids": [h["id"] for h in hits],
             "retrieved_sources": [h.get("source") for h in hits],
         }
+        if args.filter == "detect":
+            row.update(detected_ticker=filters.get("ticker"), ticker_correct=filters.get("ticker") == record["ticker"])
         evidence = result["evidence"]
         if evidence is not None:
             value = evidence["final_value"][0] if evidence["final_value"] else None
@@ -115,6 +121,8 @@ def main():
                 "correct": rate([r["fact_correct"] for r in group]),
                 "gold_filing": rate([r["fact_gold_filing"] for r in group]),
             }
+        if args.filter == "detect":
+            summary[name]["company"] = {"detected": rate([r["ticker_correct"] for r in group])}
 
     print_summary(summary)
     if skipped:

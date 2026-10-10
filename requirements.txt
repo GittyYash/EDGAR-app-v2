@@ -1,7 +1,14 @@
-beautifulsoup4>=4.12
-lxml>=5.0
-chromadb>=1.0
-sentence-transformers>=3.0
-groq>=1.7
-python-dotenv>=1.0
-tqdm>=4.66
+# Exact versions this project was built and tested with (Python 3.14, Windows 11).
+# chromadb is pinned on purpose: the on-disk index in data/index/chroma is read with this version.
+beautifulsoup4==4.15.0
+lxml==6.1.3
+chromadb==1.5.9
+numpy==2.5.3
+tokenizers==0.23.2              # query embedding without torch (numpy_bert.py)
+huggingface-hub==1.33.0         # locates the cached bge-small weights
+sentence-transformers==6.1.0    # bulk embedding (Colab) and the torch query path, where torch is allowed
+groq==1.7.0
+python-dotenv==1.2.3
+tqdm==4.70.1
+fastapi==0.143.0                # web app (serve.py)
+uvicorn==0.54.0

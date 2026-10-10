@@ -1,6 +1,8 @@
 """LLM calls through Groq: answering questions from retrieved chunks, and grading answers (LLM judge).
 
-Needs GROQ_API_KEY in the environment or in a .env file at the project root.
+The command-line scripts read GROQ_API_KEY from the environment or a .env file at the project root.
+The web app passes the key the user typed into the browser instead (generate(..., api_key=...)); it is
+used for that request only and never stored by the server.
 """
 
 import time
@@ -48,13 +50,15 @@ Reply with exactly one word on the first line, CORRECT or INCORRECT, then one sh
 _next_call_time = 0.0  # earliest time the next call may start (token-based throttle)
 
 
-@lru_cache(maxsize=1)
-def get_client():
-    load_dotenv()                      # reads GROQ_API_KEY from .env if present
-    return groq.Groq(max_retries=0)    # retries are handled in generate() below
+@lru_cache(maxsize=8)
+def get_client(api_key=None):
+    """A Groq client for this key; None = GROQ_API_KEY from the environment / .env (command-line scripts)."""
+    if api_key is None:
+        load_dotenv()                  # reads GROQ_API_KEY from .env if present
+    return groq.Groq(api_key=api_key, max_retries=0)    # retries are handled in generate() below
 
 
-def generate(prompt, model=ANSWER_MODEL):
+def generate(prompt, model=ANSWER_MODEL, api_key=None):
     """Call a Groq chat model with a token-based throttle and retries for rate-limit/server errors.
 
     The free tier limits tokens per minute (prompt + reasoning + answer), so after each call we
@@ -66,7 +70,7 @@ def generate(prompt, model=ANSWER_MODEL):
         if wait > 0:
             time.sleep(wait)
         try:
-            response = get_client().chat.completions.create(
+            response = get_client(api_key).chat.completions.create(
                 model=model,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0,
@@ -90,9 +94,9 @@ def build_context(hits):
     return "\n\n".join(f"[{i}] {hit['text']}" for i, hit in enumerate(hits, start=1))
 
 
-def answer_question(question, hits):
+def answer_question(question, hits, generate_fn=generate):
     prompt = ANSWER_PROMPT.format(context=build_context(hits), question=question)
-    return generate(prompt, model=ANSWER_MODEL)
+    return generate_fn(prompt, model=ANSWER_MODEL)
 
 
 def judge_answer(question, gold_answer, answer):
